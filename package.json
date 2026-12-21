@@ -1,0 +1,26 @@
+{
+  "name": "omni-browser-bridge",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Multimodal F12 CDP AI Browser Assistant & Local CLI Agent Bridge (Edge + Chrome <-> Antigravity / Codex)",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=packages/shared && npm run build --workspace=apps/bridge-daemon && npm run build --workspace=apps/extension",
+    "test": "vitest run",
+    "test:unit": "vitest run packages/shared apps/bridge-daemon",
+    "test:e2e": "playwright test",
+    "typecheck": "npm run typecheck --workspace=packages/shared && npm run typecheck --workspace=apps/bridge-daemon && npm run typecheck --workspace=apps/extension",
+    "daemon:start": "node apps/bridge-daemon/dist/server.js",
+    "package:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-win-release.ps1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.51.0",
+    "@types/node": "^22.13.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.7"
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "OmniPage Bridge",
+  "version": "0.1.0",
+  "description": "Multimodal AI Browser Assistant & Local CLI Agent Bridge (Antigravity / Codex) with On-Demand F12 CDP",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqbRIhzy0/AjES+fVXKPPY/IkBlQyyU5bO30LjB88c6dTDZW8CM47SoYScyJYHUJtlNT1Vua74JTAENpO4BOKVvb/Uc5sbwlo6qeZ4yolm2gcXXwuA2tWmd9cQcKEcfUmpyOc1K5nCcCXl0qig4C1qND6W6MAlamqOmnkPhlVQX82mQiyd+gKS8yb56BWnx4+ZiG2vc1qat4KqqnE+I9i5ZwHQI/L85yAWIBAdVZDjLAdY6ESPGgC3ikDV0bGlNXf2nbvuf6eaVkR0eyqECEencaWBZZaooE8LwoSFoYqyyQxBULOSuhxxEBgx5ESAluAdfNY+dYYJ2emf+uS67nw4wIDAQAB",
+  "permissions": [
+    "sidePanel",
+    "debugger",
+    "activeTab",
+    "scripting",
+    "tabs",
+    "storage",
+    "offscreen",
+    "nativeMessaging",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "edge_side_panel": {
+    "preferred_width": 420
+  },
+  "action": {
+    "default_title": "打开 OmniPage AI 侧边栏"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "toggle-lasso": {
+      "suggested_key": {
+        "default": "Alt+Q"
+      },
+      "description": "激活鼠标圈选解读"
+    },
+    "toggle-voice-orb": {
+      "suggested_key": {
+        "default": "Alt+V"
+      },
+      "description": "唤醒/暂停悬浮球语音"
+    }
+  }
+}

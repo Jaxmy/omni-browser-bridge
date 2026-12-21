@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>OmniPage 麦克风权限初始化</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #14171f;
+        color: #e6edf3;
+        font-family: ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+      }
+      .card {
+        max-width: 460px;
+        padding: 28px;
+        border: 1px solid #2d3444;
+        border-radius: 10px;
+        background: #1b202b;
+      }
+      h1 {
+        font-size: 16px;
+        margin: 0 0 12px;
+      }
+      p {
+        font-size: 13px;
+        line-height: 1.6;
+        color: #9da8b8;
+        margin: 0 0 20px;
+      }
+      button {
+        padding: 9px 16px;
+        border-radius: 6px;
+        border: 1px solid #4f8cff;
+        background: #223862;
+        color: #fff;
+        font-family: inherit;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      .status {
+        margin-top: 14px;
+        font-size: 12px;
+        color: #4ade80;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>[OmniPage Bridge] 悬浮语音球麦克风授权</h1>
+      <p>
+        由于 Edge / Chrome MV3 扩展侧边栏安全策略限制，首次启用语音输入需在独立扩展页授予一次麦克风权限。授权完成后本页将自动同步至侧边栏与网页悬浮球。
+      </p>
+      <button id="grant-btn">授权麦克风并启用语音球</button>
+      <div id="status" class="status"></div>
+    </div>
+    <script type="module" src="/src/permissions/mic-setup.ts"></script>
+  </body>
+</html>
