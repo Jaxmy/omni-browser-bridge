@@ -49,6 +49,7 @@ export interface SessionSummary {
   apiProvider?: ApiProviderKind;
   model?: string;
   pageUrl?: string;
+  normalizedUrl?: string;
   pageTitle?: string;
   externalThreadId?: string;
 }

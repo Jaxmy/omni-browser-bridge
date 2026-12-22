@@ -1028,6 +1028,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  // 3b. Content Script queries whether SidePanel is currently open (controls Floating Orb visibility)
+  if (message.type === 'cs:get-sidepanel-open') {
+    sendResponse({ ok: true, open: keepAlivePorts.size > 0 });
+    return false;
+  }
+
   // 4. Offscreen or SidePanel forwards 16kHz PCM audio chunks & Hybrid VAD turn-end
   if (message.type === 'offscreen:audio-chunk' || message.type === 'sp:voice-audio-chunk') {
     sendWs({
@@ -1252,37 +1258,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       await broadcastExtensionState();
 
-      // Respond immediately once link is verified; sync active webpage in background
+      // Respond immediately once link is verified (do NOT spawn a new greeting turn —
+      // SidePanel calls sp:resolve-page-session to resume existing webpage history or create a fresh session)
       sendResponse({
         ok: true,
         autoStarted: Boolean(readyRes.autoStarted),
         detail: readyRes.detail || '链路已就绪',
       });
-
-      // Step 5 (async background): Sync active webpage context into the verified backend
-      (async () => {
-        const target = await getEffectiveTabTarget();
-        if (target && !target.isRestrictedPage && lastAutoSyncedUrl !== target.url) {
-          lastAutoSyncedUrl = target.url;
-          const bundle = await captureAlignedContextBundle({
-            tabId: target.tabId,
-            selectionMode: 'full-viewport',
-          }).catch(() => null);
-          if (bundle) {
-            sendWs({
-              type: 'session:open_page',
-              payload: {
-                sessionId: currentSessionId,
-                mode: currentMode,
-                backend: currentBackend,
-                model: currentModel,
-                contextBundle: bundle,
-                forceNewConversation: false,
-              },
-            });
-          }
-        }
-      })().catch(() => {});
     })().catch((err) =>
       sendResponse({
         ok: false,
@@ -1290,6 +1272,64 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         error: err instanceof Error ? err.message : String(err),
       })
     );
+    return true;
+  }
+
+  if (message.type === 'sp:resolve-page-session') {
+    (async () => {
+      await loadPersistedPrefs();
+      const connected = await connectToDaemon(false);
+      const target = await getEffectiveTabTarget();
+      const pageUrl = String(message.payload?.pageUrl || target?.url || '').trim();
+      const pageTitle = String(message.payload?.pageTitle || target?.title || '').trim();
+      const forceNew = Boolean(message.payload?.forceNew);
+
+      if (!connected) {
+        sendResponse({
+          ok: false,
+          sessionId: currentSessionId,
+          turns: [],
+          meta: null,
+          pageUrl,
+        });
+        return;
+      }
+
+      const res = await fetch(`${bridgeHttpUrl}/api/sessions/resolve-for-page`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bridgeToken}`,
+        },
+        body: JSON.stringify({ pageUrl, pageTitle, forceNew }),
+      })
+        .then((r) => r.json())
+        .catch(() => null);
+
+      if (res?.ok && res.sessionId) {
+        currentSessionId = String(res.sessionId);
+        lastAutoSyncedUrl = pageUrl;
+        await savePersistedPrefs();
+        await broadcastExtensionState();
+        sendResponse({
+          ok: true,
+          action: res.action,
+          sessionId: currentSessionId,
+          meta: res.meta ?? null,
+          turns: res.turns ?? [],
+          pageUrl,
+        });
+        return;
+      }
+
+      sendResponse({
+        ok: false,
+        sessionId: currentSessionId,
+        turns: [],
+        meta: null,
+        pageUrl,
+      });
+    })().catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 
@@ -1633,9 +1673,28 @@ chrome.storage.onChanged.addListener((changes, area) => {
 const keepAlivePorts = new Set<chrome.runtime.Port>();
 let wsKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
 
+function broadcastOrbVisibility(visible: boolean): void {
+  chrome.tabs.query({}, (tabs) => {
+    for (const t of tabs) {
+      if (typeof t.id === 'number' && !isRestrictedBrowserUrl(t.url || '')) {
+        chrome.tabs
+          .sendMessage(t.id, {
+            type: 'cs:set-orb-visible',
+            payload: { visible },
+          })
+          .catch(() => {});
+      }
+    }
+  });
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'sidepanel-keepalive') return;
+  const wasClosed = keepAlivePorts.size === 0;
   keepAlivePorts.add(port);
+  if (wasClosed) {
+    broadcastOrbVisibility(true);
+  }
 
   if (!wsKeepAliveTimer) {
     wsKeepAliveTimer = setInterval(() => {
@@ -1659,9 +1718,12 @@ chrome.runtime.onConnect.addListener((port) => {
 
   port.onDisconnect.addListener(() => {
     keepAlivePorts.delete(port);
-    if (keepAlivePorts.size === 0 && wsKeepAliveTimer) {
-      clearInterval(wsKeepAliveTimer);
-      wsKeepAliveTimer = null;
+    if (keepAlivePorts.size === 0) {
+      broadcastOrbVisibility(false);
+      if (wsKeepAliveTimer) {
+        clearInterval(wsKeepAliveTimer);
+        wsKeepAliveTimer = null;
+      }
     }
   });
 });

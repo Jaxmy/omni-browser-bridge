@@ -261,11 +261,34 @@ export const App: React.FC = () => {
     }
   };
 
+  const mapCanonicalTurnsToUi = (canonical: CanonicalTurn[]): UiChatTurn[] =>
+    canonical.map((t) => ({
+      id: t.turnId || `${t.role}-${t.timestamp}`,
+      role: t.role === 'assistant' ? 'assistant' : 'user',
+      modality: t.modality === 'voice' ? 'voice' : 'text',
+      text: t.content || '',
+      thinking: t.thinkingTrace || '',
+      toolCalls: (t.toolCalls ?? []).map((tc) => ({
+        id: tc.id,
+        name: tc.name,
+        args: tc.args,
+        status: 'done',
+        resultSummary: tc.resultSummary,
+      })),
+    }));
+
   const refreshSessionHistory = async () => {
     try {
-      const res = (await chrome.runtime.sendMessage({
+      let res = (await chrome.runtime.sendMessage({
         type: 'sp:list-sessions',
       })) as { ok?: boolean; sessions?: SessionSummary[] } | undefined;
+      if (!res?.ok && bridgeHttpUrl && bridgeToken) {
+        res = await fetch(`${bridgeHttpUrl}/api/sessions`, {
+          headers: { Authorization: `Bearer ${bridgeToken}` },
+        })
+          .then((r) => r.json())
+          .catch(() => undefined);
+      }
       if (res?.ok && Array.isArray(res.sessions)) {
         setSessionHistory(res.sessions);
       }
@@ -276,29 +299,27 @@ export const App: React.FC = () => {
 
   const restoreSessionById = async (sid: string, notify = false) => {
     try {
-      const res = (await chrome.runtime.sendMessage({
+      let res = (await chrome.runtime.sendMessage({
         type: 'sp:switch-session',
         payload: { sessionId: sid },
       })) as
         | { ok?: boolean; sessionId?: string; turns?: CanonicalTurn[]; meta?: SessionSummary | null }
         | undefined;
+      if (!res?.ok && bridgeHttpUrl && bridgeToken) {
+        res = await fetch(`${bridgeHttpUrl}/api/sessions/switch`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bridgeToken}`,
+          },
+          body: JSON.stringify({ sessionId: sid }),
+        })
+          .then((r) => r.json())
+          .catch(() => undefined);
+      }
       if (res?.ok) {
         setActiveSessionId(res.sessionId || sid);
-        const mapped: UiChatTurn[] = (res.turns ?? []).map((t) => ({
-          id: t.turnId || `${t.role}-${t.timestamp}`,
-          role: t.role === 'assistant' ? 'assistant' : 'user',
-          modality: t.modality === 'voice' ? 'voice' : 'text',
-          text: t.content || '',
-          thinking: t.thinkingTrace || '',
-          toolCalls: (t.toolCalls ?? []).map((tc) => ({
-            id: tc.id,
-            name: tc.name,
-            args: tc.args,
-            status: 'done',
-            resultSummary: tc.resultSummary,
-          })),
-        }));
-        setTurns(mapped);
+        setTurns(mapCanonicalTurnsToUi(res.turns ?? []));
         setOpenMenu('none');
         if (notify) {
           showToast(`已切换至历史对话：${res.meta?.title || sid}`);
@@ -309,11 +330,67 @@ export const App: React.FC = () => {
     }
   };
 
+  const resolvePageSession = async (
+    pageUrl: string,
+    pageTitle?: string,
+    forceNew = false
+  ) => {
+    if (!pageUrl) return;
+    try {
+      let res = (await chrome.runtime.sendMessage({
+        type: 'sp:resolve-page-session',
+        payload: { pageUrl, pageTitle, forceNew },
+      })) as
+        | {
+            ok?: boolean;
+            action?: 'resumed' | 'created';
+            sessionId?: string;
+            turns?: CanonicalTurn[];
+            meta?: SessionSummary | null;
+          }
+        | undefined;
+      if (!res?.ok && bridgeHttpUrl && bridgeToken) {
+        res = await fetch(`${bridgeHttpUrl}/api/sessions/resolve-for-page`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bridgeToken}`,
+          },
+          body: JSON.stringify({ pageUrl, pageTitle, forceNew }),
+        })
+          .then((r) => r.json())
+          .catch(() => undefined);
+      }
+      if (res?.ok && res.sessionId) {
+        setActiveSessionId(res.sessionId);
+        const mapped = mapCanonicalTurnsToUi(res.turns ?? []);
+        setTurns(mapped);
+        if (res.action === 'resumed' && mapped.length > 0) {
+          showToast(`已续接当前网页历史对话（${mapped.length} 条记录）`);
+        }
+        refreshSessionHistory().catch(() => {});
+      }
+    } catch {
+      // Ignore transient error
+    }
+  };
+
   const deleteSessionById = async (sid: string) => {
-    const res = (await chrome.runtime.sendMessage({
+    let res = (await chrome.runtime.sendMessage({
       type: 'sp:delete-session',
       payload: { sessionId: sid },
     })) as { ok?: boolean; activeSessionId?: string } | undefined;
+    if (!res?.ok && bridgeHttpUrl && bridgeToken) {
+      res = await fetch(
+        `${bridgeHttpUrl}/api/sessions/${encodeURIComponent(sid)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${bridgeToken}` },
+        }
+      )
+        .then((r) => r.json())
+        .catch(() => undefined);
+    }
     if (res?.ok) {
       if (sid === activeSessionId) {
         setTurns([]);
@@ -335,16 +412,24 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [daemonConnected, gateState, setupMode, setupBackend, setupApiProvider, mode, backend, apiProvider]);
 
-  // Auto-restore ongoing active conversation when entering ready chat view
-  const restoredOnceRef = useRef(false);
+  // URL-bound cross-restart session resolution:
+  // Same webpage -> automatically resume its saved conversation & full history;
+  // Switched to a new webpage -> automatically switch to that webpage's conversation or start a fresh one!
+  const lastResolvedNormUrlRef = useRef<string>('');
   useEffect(() => {
-    if (gateState === 'ready' && daemonConnected && !restoredOnceRef.current) {
-      restoredOnceRef.current = true;
-      restoreSessionById(activeSessionId, false).catch(() => {});
+    if (gateState !== 'ready' || !daemonConnected) return;
+    const rawUrl = target?.url || '';
+    if (!rawUrl || target?.isRestrictedPage) {
       refreshSessionHistory().catch(() => {});
+      return;
+    }
+    const normUrl = rawUrl.split('#')[0].replace(/\/+$/, '');
+    if (normUrl && normUrl !== lastResolvedNormUrlRef.current) {
+      lastResolvedNormUrlRef.current = normUrl;
+      resolvePageSession(rawUrl, target?.title, false).catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gateState, daemonConnected]);
+  }, [gateState, daemonConnected, target?.url]);
 
   // Refresh history whenever Settings dropdown opens
   useEffect(() => {
@@ -659,6 +744,7 @@ export const App: React.FC = () => {
 
     if (kind === 'done') {
       setIsGenerating(false);
+      refreshSessionHistory().catch(() => {});
       setTurns((prev) =>
         prev.map((t) => (t.id === turnId ? { ...t, streaming: false } : t))
       );
@@ -1035,12 +1121,6 @@ export const App: React.FC = () => {
     if (created?.sessionId) {
       setActiveSessionId(created.sessionId);
     }
-    await chrome.runtime
-      .sendMessage({
-        type: 'sp:init',
-        payload: { autoSyncPage: true, forceNewConversation: true },
-      })
-      .catch(() => {});
     refreshSessionHistory().catch(() => {});
     showToast('已开启新对话（旧对话已保存在历史记录中）');
   };
@@ -1290,15 +1370,38 @@ export const App: React.FC = () => {
           <div className="ag-gate-header">
             <div className="ag-gate-logo">
               <svg
-                width="17"
-                height="17"
-                viewBox="0 0 24 24"
+                width="24"
+                height="24"
+                viewBox="0 0 32 32"
                 fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
               >
-                <circle cx="12" cy="12" r="8.5" />
-                <path d="M8.5 12h7M12 8.5v7" strokeLinecap="round" />
+                <defs>
+                  <linearGradient id="omniTechGrad" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#22D3EE" />
+                    <stop offset="52%" stopColor="#3B82F6" />
+                    <stop offset="100%" stopColor="#8B5CF6" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M16 4.5L26 10.25V21.75L16 27.5L6 21.75V10.25L16 4.5Z"
+                  stroke="url(#omniTechGrad)"
+                  strokeWidth="2"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M27.8 11.2A12.4 12.4 0 0 1 20.6 27.4M4.2 20.8A12.4 12.4 0 0 1 11.4 4.6"
+                  stroke="#38BDF8"
+                  strokeOpacity="0.65"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M16 10.8L17.6 14.4L21.2 16L17.6 17.6L16 21.2L14.4 17.6L10.8 16L14.4 14.4L16 10.8Z"
+                  fill="#E0F2FE"
+                />
+                <circle cx="16" cy="4.5" r="1.7" fill="#38BDF8" />
+                <circle cx="26" cy="21.75" r="1.7" fill="#38BDF8" />
+                <circle cx="6" cy="21.75" r="1.7" fill="#38BDF8" />
               </svg>
             </div>
             <div className="ag-gate-header-text">

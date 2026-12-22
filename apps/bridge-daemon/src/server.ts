@@ -170,6 +170,31 @@ export class BridgeDaemonServer {
     return MODEL_CATALOG[catalogKey]?.[0]?.id ?? 'gemini-4-carbon-medium';
   }
 
+  private hydrateAdaptersForSession(
+    sid: string,
+    meta: ReturnType<BridgeStorage['getSessionMeta']>,
+    turns: ReturnType<BridgeStorage['getSessionTurns']>
+  ): void {
+    this.antigravityDesktop.hydrateSessionFromHistory({
+      sessionId: sid,
+      turns,
+      externalConversationId: meta?.externalThreadId,
+      syncedUrl: meta?.pageUrl,
+      title: meta?.title,
+      model: meta?.model,
+    });
+    if (meta?.backend === 'claude') {
+      this.claudeAdapter.setSessionId(sid, meta.externalThreadId, meta.pageUrl);
+    } else if (meta?.backend === 'agy') {
+      this.agyAdapter.setConversationId(sid, meta.externalThreadId, meta.pageUrl);
+    } else if (meta?.backend === 'codex' || meta?.backend === 'codex-app') {
+      this.codexAdapter.setThreadId(sid, meta.externalThreadId, meta.pageUrl);
+    }
+    if (meta?.pageUrl) {
+      this.multimodalApi.setSessionPageUrl(sid, meta.pageUrl);
+    }
+  }
+
   private async ensureBackendReady(
     mode: ExecutionMode,
     backend: LocalAgentBackend,
@@ -473,30 +498,53 @@ export class BridgeDaemonServer {
         return;
       }
 
+      if (req.method === 'POST' && urlObj.pathname === '/api/sessions/resolve-for-page') {
+        const body = await this.readJsonBody<{
+          pageUrl?: string;
+          pageTitle?: string;
+          forceNew?: boolean;
+        }>(req);
+        const pageUrl = String(body.pageUrl || '').trim();
+        const existing =
+          !body.forceNew && pageUrl
+            ? this.storage.findLatestSessionByUrl(pageUrl)
+            : null;
+        if (existing) {
+          const turns = this.storage.getSessionTurns(existing.sessionId);
+          this.hydrateAdaptersForSession(existing.sessionId, existing, turns);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              action: 'resumed',
+              sessionId: existing.sessionId,
+              meta: existing,
+              turns,
+            })
+          );
+          return;
+        }
+        const newSid = `session-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            action: 'created',
+            sessionId: newSid,
+            meta: null,
+            turns: [],
+          })
+        );
+        return;
+      }
+
       if (req.method === 'POST' && urlObj.pathname === '/api/sessions/switch') {
         const body = await this.readJsonBody<{ sessionId: string }>(req);
         const sid = String(body.sessionId || '').trim();
         const meta = sid ? this.storage.getSessionMeta(sid) : null;
         const turns = sid ? this.storage.getSessionTurns(sid) : [];
         if (sid) {
-          this.antigravityDesktop.hydrateSessionFromHistory({
-            sessionId: sid,
-            turns,
-            externalConversationId: meta?.externalThreadId,
-            syncedUrl: meta?.pageUrl,
-            title: meta?.title,
-            model: meta?.model,
-          });
-          if (meta?.backend === 'claude') {
-            this.claudeAdapter.setSessionId(sid, meta.externalThreadId, meta.pageUrl);
-          } else if (meta?.backend === 'agy') {
-            this.agyAdapter.setConversationId(sid, meta.externalThreadId, meta.pageUrl);
-          } else if (meta?.backend === 'codex' || meta?.backend === 'codex-app') {
-            this.codexAdapter.setThreadId(sid, meta.externalThreadId, meta.pageUrl);
-          }
-          if (meta?.pageUrl) {
-            this.multimodalApi.setSessionPageUrl(sid, meta.pageUrl);
-          }
+          this.hydrateAdaptersForSession(sid, meta, turns);
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true, sessionId: sid, meta, turns }));
@@ -973,6 +1021,14 @@ export class BridgeDaemonServer {
       content: text,
       contextBundleId: bundle?.bundleId,
       timestamp: Date.now(),
+    });
+    this.storage.upsertSessionMeta(sessionId, {
+      mode,
+      backend,
+      apiProvider: payload.apiProvider,
+      model: chosenModel,
+      pageUrl: bundle?.target.url ?? payload.target?.url,
+      pageTitle: bundle?.target.title ?? payload.target?.title,
     });
 
     // Live Antigravity Desktop App 2-Way Sync Path (NEVER silently falls through to agy CLI!)

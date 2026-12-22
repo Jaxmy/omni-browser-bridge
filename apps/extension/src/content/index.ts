@@ -180,13 +180,17 @@ function initOmniBridgeContentEngine(): void {
       animation: ob-pulse 900ms ease-out 2;
     }
 
-    /* One-Action Floating Orb with Inner Circular Progress Ring */
+    /* One-Action Floating Orb with Inner Circular Progress Ring (hidden unless SidePanel is open) */
     .ob-orb-wrap {
       position: fixed;
       right: 18px;
       bottom: 84px;
       pointer-events: auto;
       z-index: 10;
+      display: none;
+    }
+    .ob-orb-wrap.visible {
+      display: block;
     }
     .ob-orb-main {
       position: relative;
@@ -653,13 +657,19 @@ function initOmniBridgeContentEngine(): void {
         <circle class="ob-orb-ring-track" cx="22" cy="22" r="18" />
         <circle class="ob-orb-ring-progress" cx="22" cy="22" r="18" />
       </svg>
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M2 10v3" />
-        <path d="M6 6v11" />
-        <path d="M10 3v18" />
-        <path d="M14 8v7" />
-        <path d="M18 5v13" />
-        <path d="M22 10v3" />
+      <svg width="22" height="22" viewBox="0 0 32 32" fill="none">
+        <defs>
+          <linearGradient id="obOrbTechGrad" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#22D3EE" />
+            <stop offset="55%" stop-color="#3B82F6" />
+            <stop offset="100%" stop-color="#8B5CF6" />
+          </linearGradient>
+        </defs>
+        <path d="M16 4.5L26 10.25V21.75L16 27.5L6 21.75V10.25L16 4.5Z" stroke="url(#obOrbTechGrad)" stroke-width="2.1" stroke-linejoin="round" />
+        <path d="M16 10.6L17.7 14.3L21.4 16L17.7 17.7L16 21.4L14.3 17.7L10.6 16L14.3 14.3L16 10.6Z" fill="url(#obOrbTechGrad)" />
+        <circle cx="16" cy="4.5" r="1.7" fill="#38BDF8" />
+        <circle cx="26" cy="21.75" r="1.7" fill="#38BDF8" />
+        <circle cx="6" cy="21.75" r="1.7" fill="#38BDF8" />
       </svg>
     </div>
   `;
@@ -1180,6 +1190,13 @@ function initOmniBridgeContentEngine(): void {
         return false;
       }
 
+      case 'cs:set-orb-visible': {
+        const visible = Boolean(message.payload?.visible);
+        orbWrap.classList.toggle('visible', visible);
+        sendResponse({ ok: true });
+        return false;
+      }
+
       case 'cs:activate-lasso': {
         activateLassoMode();
         sendResponse({ ok: true });
@@ -1532,4 +1549,14 @@ function initOmniBridgeContentEngine(): void {
         return false;
     }
   });
+
+  // Query initial SidePanel open state so Floating Orb stays hidden when SidePanel is closed
+  chrome.runtime
+    .sendMessage({ type: 'cs:get-sidepanel-open' })
+    .then((res?: { open?: boolean }) => {
+      if (res?.open) {
+        orbWrap.classList.add('visible');
+      }
+    })
+    .catch(() => {});
 }

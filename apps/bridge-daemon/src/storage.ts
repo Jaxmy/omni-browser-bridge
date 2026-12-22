@@ -19,6 +19,18 @@ export interface DaemonLockInfo {
   version: string;
 }
 
+export function normalizePageUrl(rawUrl?: string): string {
+  if (!rawUrl) return '';
+  try {
+    const u = new URL(rawUrl.trim());
+    u.hash = '';
+    const pathname = u.pathname.replace(/\/+$/, '') || '/';
+    return `${u.origin}${pathname}${u.search}`;
+  } catch {
+    return rawUrl.trim().split('#')[0];
+  }
+}
+
 export class BridgeStorage {
   readonly baseDir: string;
   readonly bundlesDir: string;
@@ -234,6 +246,7 @@ export class BridgeStorage {
       apiProvider: ApiProviderKind;
       model: string;
       pageUrl: string;
+      normalizedUrl: string;
       pageTitle: string;
       externalThreadId: string;
       updatedAt: number;
@@ -241,9 +254,13 @@ export class BridgeStorage {
   ): SessionSummary {
     const existing = this.getSessionMeta(sessionId);
     const now = Date.now();
+    const effectivePageUrl = patch.pageUrl ?? existing?.pageUrl;
+    const effectiveNormUrl =
+      patch.normalizedUrl ??
+      (effectivePageUrl ? normalizePageUrl(effectivePageUrl) : existing?.normalizedUrl);
     const next: SessionSummary = {
       sessionId,
-      title: patch.title || existing?.title || '新对话',
+      title: patch.title || existing?.title || patch.pageTitle || '新对话',
       createdAt: existing?.createdAt ?? now,
       updatedAt: patch.updatedAt ?? now,
       turnCount:
@@ -254,7 +271,8 @@ export class BridgeStorage {
       backend: patch.backend ?? existing?.backend,
       apiProvider: patch.apiProvider ?? existing?.apiProvider,
       model: patch.model ?? existing?.model,
-      pageUrl: patch.pageUrl ?? existing?.pageUrl,
+      pageUrl: effectivePageUrl,
+      normalizedUrl: effectiveNormUrl,
       pageTitle: patch.pageTitle ?? existing?.pageTitle,
       externalThreadId: patch.externalThreadId ?? existing?.externalThreadId,
     };
@@ -264,6 +282,19 @@ export class BridgeStorage {
       'utf8'
     );
     return next;
+  }
+
+  findLatestSessionByUrl(pageUrl: string): SessionSummary | null {
+    const targetNorm = normalizePageUrl(pageUrl);
+    if (!targetNorm) return null;
+    const all = this.listSessions(100);
+    for (const s of all) {
+      const sNorm = s.normalizedUrl || (s.pageUrl ? normalizePageUrl(s.pageUrl) : '');
+      if (sNorm && sNorm === targetNorm) {
+        return s;
+      }
+    }
+    return null;
   }
 
   listSessions(limit = 50): SessionSummary[] {

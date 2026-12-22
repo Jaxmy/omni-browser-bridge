@@ -1,8 +1,14 @@
 {
   "manifest_version": 3,
   "name": "OmniPage Bridge",
-  "version": "0.1.0",
-  "description": "Multimodal AI Browser Assistant & Local CLI Agent Bridge (Antigravity / Codex) with On-Demand F12 CDP",
+  "version": "0.2.1",
+  "description": "Multimodal AI Browser Assistant & Local CLI Agent Bridge (Edge + Chrome <-> Antigravity / Claude / Codex)",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqbRIhzy0/AjES+fVXKPPY/IkBlQyyU5bO30LjB88c6dTDZW8CM47SoYScyJYHUJtlNT1Vua74JTAENpO4BOKVvb/Uc5sbwlo6qeZ4yolm2gcXXwuA2tWmd9cQcKEcfUmpyOc1K5nCcCXl0qig4C1qND6W6MAlamqOmnkPhlVQX82mQiyd+gKS8yb56BWnx4+ZiG2vc1qat4KqqnE+I9i5ZwHQI/L85yAWIBAdVZDjLAdY6ESPGgC3ikDV0bGlNXf2nbvuf6eaVkR0eyqECEencaWBZZaooE8LwoSFoYqyyQxBULOSuhxxEBgx5ESAluAdfNY+dYYJ2emf+uS67nw4wIDAQAB",
   "permissions": [
     "sidePanel",
@@ -29,7 +35,13 @@
     "preferred_width": 420
   },
   "action": {
-    "default_title": "打开 OmniPage AI 侧边栏"
+    "default_title": "打开 OmniPage AI 侧边栏",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
   },
   "content_scripts": [
     {
