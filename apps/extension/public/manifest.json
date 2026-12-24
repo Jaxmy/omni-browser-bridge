@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "OmniPage Bridge",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Multimodal AI Browser Assistant & Local CLI Agent Bridge (Edge + Chrome <-> Antigravity / Claude / Codex)",
   "icons": {
     "16": "icons/icon-16.png",

@@ -82,8 +82,16 @@ export class AntigravityDesktopBridge {
     }
   }
 
+  private normalizeLsAddress(addr: string): string {
+    return addr.trim().replace(/^localhost:/i, '127.0.0.1:');
+  }
+
   saveEndpoint(ep: AntigravityLsEndpoint): void {
-    fs.writeFileSync(this.linkFilePath, JSON.stringify(ep, null, 2), {
+    const normalized: AntigravityLsEndpoint = {
+      ...ep,
+      lsAddress: this.normalizeLsAddress(ep.lsAddress),
+    };
+    fs.writeFileSync(this.linkFilePath, JSON.stringify(normalized, null, 2), {
       mode: 0o600,
     });
   }
@@ -194,8 +202,8 @@ export class AntigravityDesktopBridge {
       };
     }
 
-    // Poll up to 15 seconds for Antigravity Language Server / SessionStart hook to become reachable
-    const deadline = Date.now() + 15000;
+    // Poll up to 22 seconds for Antigravity Language Server / SessionStart hook to become reachable
+    const deadline = Date.now() + 22000;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 1200));
       const check = await this.isDesktopReachable();
@@ -213,7 +221,7 @@ export class AntigravityDesktopBridge {
       ok: false,
       launched: true,
       error:
-        '已尝试启动 Antigravity 桌面端，但尚未检测到本地会话服务就绪。请确认 Antigravity 桌面端已完全打开并登录（或打开任意对话以同步本地端口），然后点击「重试连接」。',
+        '已尝试启动 Antigravity 桌面端，但尚未收到桌面端会话端口同步信号。请在 Antigravity 桌面端中点击任意对话（触发官方 SessionStart Hook 同步端口），随后点击「重试连接」。',
     };
   }
 
@@ -224,14 +232,27 @@ export class AntigravityDesktopBridge {
   }> {
     const ep = this.getEndpoint();
     if (!ep) return { connected: false, isSidecarManaged: this.isRunningAsManagedSidecar() };
+    const ipv4Addr = this.normalizeLsAddress(ep.lsAddress);
     try {
-      const res = await fetch(`http://${ep.lsAddress}/healthz`, {
-        signal: AbortSignal.timeout(1200),
-      });
-      if (res.ok || res.status === 404) {
+      // Probe official Connect-RPC ConversationService over IPv4 127.0.0.1 (avoids Windows localhost -> ::1 hang!)
+      const res = await fetch(
+        `http://${ipv4Addr}/product.v1.ConversationService/ListConversations`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Connect-Protocol-Version': '1',
+            'x-antigravity-csrf-token': ep.csrfToken,
+            'x-codeium-csrf-token': ep.csrfToken,
+          },
+          body: '{"pageSize":1}',
+          signal: AbortSignal.timeout(3000),
+        }
+      );
+      if (res.ok) {
         return {
           connected: true,
-          lsAddress: ep.lsAddress,
+          lsAddress: ipv4Addr,
           isSidecarManaged: this.isRunningAsManagedSidecar(),
         };
       }
@@ -256,8 +277,9 @@ export class AntigravityDesktopBridge {
       );
     }
 
+    const ipv4Addr = this.normalizeLsAddress(ep.lsAddress);
     const res = await fetch(
-      `http://${ep.lsAddress}/product.v1.ConversationService/${method}`,
+      `http://${ipv4Addr}/product.v1.ConversationService/${method}`,
       {
         method: 'POST',
         headers: {

@@ -5,6 +5,7 @@ import readline from 'node:readline';
 import {
   composeMultimodalAgentPrompt,
   detectCliExecutable,
+  isVisualQuery,
   type LocalAgentAdapter,
   type SendAgentTurnParams,
 } from './agent-types.js';
@@ -99,6 +100,7 @@ export class ClaudeAdapter implements LocalAgentAdapter {
       contextBundle: params.contextBundle,
       includeSystemInstruction: !existingSession,
       includeFullPageContext: !existingSession || urlChanged || hasLasso,
+      includeVisual: hasLasso || isVisualQuery(params.userText),
     });
     if (currentUrl) {
       this.lastPageUrls.set(params.sessionId, currentUrl);

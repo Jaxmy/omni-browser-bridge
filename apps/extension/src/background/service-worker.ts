@@ -35,6 +35,7 @@ let latestDaemonStatus: Extract<BridgeWsMessage, { type: 'daemon:status' }>['pay
   null;
 
 let currentSessionId = 'session-main';
+let manualSessionPinned = false;
 let setupCompleted = false;
 let prefsLoaded = false;
 let currentMode: ExecutionMode = 'mode-b-cli';
@@ -493,6 +494,7 @@ async function captureAlignedContextBundle(params: {
   selectionMode?: 'cursor-only' | 'lasso' | 'box' | 'full-viewport';
   annotateElements?: boolean;
   pierceIframesViaCdp?: boolean;
+  includeVisualCapture?: boolean;
 }): Promise<ContextBundle> {
   const target = await getEffectiveTabTarget(params.tabId);
   if (!target) {
@@ -542,7 +544,11 @@ async function captureAlignedContextBundle(params: {
   let regionCropBase64: string | undefined;
   let annotatedOverlayBase64: string | undefined;
 
-  if (!target.isRestrictedPage) {
+  const shouldCaptureVisual =
+    params.includeVisualCapture ??
+    (params.selectionMode === 'lasso' || params.selectionMode === 'box');
+
+  if (!target.isRestrictedPage && shouldCaptureVisual) {
     try {
       // Hide our own lasso UI briefly? No, offscreen draws clean Set-of-Mark + lasso onto clean screenshot!
       const rawDataUrl = await chrome.tabs.captureVisibleTab(target.windowId, {
@@ -1308,6 +1314,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       if (res?.ok && res.sessionId) {
         currentSessionId = String(res.sessionId);
+        manualSessionPinned = false;
         lastAutoSyncedUrl = pageUrl;
         await savePersistedPrefs();
         await broadcastExtensionState();
@@ -1336,8 +1343,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'sp:new-session') {
     (async () => {
       await loadPersistedPrefs();
-      currentSessionId = `session-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      lastAutoSyncedUrl = '';
+      const connected = await connectToDaemon(false);
+      const target = await getEffectiveTabTarget();
+      const pageUrl = String(message.payload?.pageUrl || target?.url || '').trim();
+      const pageTitle = String(message.payload?.pageTitle || target?.title || '').trim();
+      let newSid = `session-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+      if (connected && pageUrl && !target?.isRestrictedPage) {
+        const res = await fetch(`${bridgeHttpUrl}/api/sessions/resolve-for-page`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bridgeToken}`,
+          },
+          body: JSON.stringify({ pageUrl, pageTitle, forceNew: true }),
+        })
+          .then((r) => r.json())
+          .catch(() => null);
+        if (res?.ok && res.sessionId) {
+          newSid = String(res.sessionId);
+        }
+      }
+
+      currentSessionId = newSid;
+      manualSessionPinned = false;
+      lastAutoSyncedUrl = pageUrl;
       latestDesktopSync = null;
       await savePersistedPrefs();
       await broadcastExtensionState();
@@ -1354,7 +1384,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, error: 'Invalid sessionId' });
         return;
       }
+      const target = await getEffectiveTabTarget();
+      const pageUrl = String(message.payload?.pageUrl || target?.url || '').trim();
       currentSessionId = targetSid;
+      manualSessionPinned = true;
+      if (pageUrl) lastAutoSyncedUrl = pageUrl;
       await savePersistedPrefs();
       const connected = await connectToDaemon(false);
       if (!connected) {
@@ -1368,7 +1402,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${bridgeToken}`,
         },
-        body: JSON.stringify({ sessionId: targetSid }),
+        body: JSON.stringify({
+          sessionId: targetSid,
+          pageUrl: target?.isRestrictedPage ? undefined : pageUrl || undefined,
+        }),
       })
         .then((r) => r.json())
         .catch(() => ({ ok: false, turns: [], meta: null }));
@@ -1532,13 +1569,55 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
         return;
       }
+      const target = await getEffectiveTabTarget();
+      const userPromptText = String(message.payload.text || '');
+      const needsVisualCapture =
+        /图|截|画|界面|样式|颜色|布局|排版|公式|架构|流程图|看到|看下|视觉|UI|screenshot|image|chart|diagram|visual|layout|color/i.test(
+          userPromptText
+        );
       let bundle = latestContextBundle;
-      if (!bundle || message.payload.refreshContext) {
+      const bundleUrlMismatch = Boolean(
+        bundle && target?.url && bundle.target.url !== target.url
+      );
+      if (
+        !bundle ||
+        bundleUrlMismatch ||
+        message.payload.refreshContext ||
+        (needsVisualCapture && !bundle.overviewImageBase64 && !bundle.regionCropBase64)
+      ) {
         bundle = await captureAlignedContextBundle({
           selectionMode: 'full-viewport',
+          includeVisualCapture: needsVisualCapture,
         }).catch(() => null);
       }
-      const target = await getEffectiveTabTarget();
+      // Guard: if user opened a brand-new webpage and sent a message before SidePanel resolved
+      // the URL session, isolate it into a fresh/matching session for this webpage first!
+      const normTargetUrl = (target?.url || '').split('#')[0].replace(/\/+$/, '');
+      const normSyncedUrl = (lastAutoSyncedUrl || '').split('#')[0].replace(/\/+$/, '');
+      if (
+        !manualSessionPinned &&
+        target &&
+        !target.isRestrictedPage &&
+        normTargetUrl &&
+        normTargetUrl !== normSyncedUrl
+      ) {
+        const resolved = await fetch(`${bridgeHttpUrl}/api/sessions/resolve-for-page`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bridgeToken}`,
+          },
+          body: JSON.stringify({ pageUrl: target.url, pageTitle: target.title }),
+        })
+          .then((r) => r.json())
+          .catch(() => null);
+        if (resolved?.ok && resolved.sessionId) {
+          currentSessionId = String(resolved.sessionId);
+          lastAutoSyncedUrl = target.url;
+          await savePersistedPrefs();
+          await broadcastExtensionState();
+        }
+      }
       let liveSelectedText =
         typeof message.payload.selectedText === 'string'
           ? message.payload.selectedText.trim()

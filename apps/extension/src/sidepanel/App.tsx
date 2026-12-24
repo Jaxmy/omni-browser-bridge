@@ -299,9 +299,10 @@ export const App: React.FC = () => {
 
   const restoreSessionById = async (sid: string, notify = false) => {
     try {
+      const currentPageUrl = target?.isRestrictedPage ? undefined : target?.url;
       let res = (await chrome.runtime.sendMessage({
         type: 'sp:switch-session',
-        payload: { sessionId: sid },
+        payload: { sessionId: sid, pageUrl: currentPageUrl },
       })) as
         | { ok?: boolean; sessionId?: string; turns?: CanonicalTurn[]; meta?: SessionSummary | null }
         | undefined;
@@ -312,7 +313,7 @@ export const App: React.FC = () => {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${bridgeToken}`,
           },
-          body: JSON.stringify({ sessionId: sid }),
+          body: JSON.stringify({ sessionId: sid, pageUrl: currentPageUrl }),
         })
           .then((r) => r.json())
           .catch(() => undefined);
@@ -322,7 +323,7 @@ export const App: React.FC = () => {
         setTurns(mapCanonicalTurnsToUi(res.turns ?? []));
         setOpenMenu('none');
         if (notify) {
-          showToast(`已切换至历史对话：${res.meta?.title || sid}`);
+          showToast(`已绑定并切换至历史对话：${res.meta?.title || sid}`);
         }
       }
     } catch {
@@ -1116,13 +1117,19 @@ export const App: React.FC = () => {
     setTurns([]);
     setOpenMenu('none');
     const created = (await chrome.runtime
-      .sendMessage({ type: 'sp:new-session' })
+      .sendMessage({
+        type: 'sp:new-session',
+        payload: {
+          pageUrl: target?.isRestrictedPage ? undefined : target?.url,
+          pageTitle: target?.title,
+        },
+      })
       .catch(() => null)) as { ok?: boolean; sessionId?: string } | null;
     if (created?.sessionId) {
       setActiveSessionId(created.sessionId);
     }
     refreshSessionHistory().catch(() => {});
-    showToast('已开启新对话（旧对话已保存在历史记录中）');
+    showToast('已为当前页面开启新对话（旧对话已保存在历史记录中）');
   };
 
   const saveMultimodalApiConfig = async () => {

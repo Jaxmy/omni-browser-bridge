@@ -11,11 +11,12 @@ try {
     const dir = path.join(os.homedir(), '.omni-bridge');
     fs.mkdirSync(dir, { recursive: true });
     const linkPath = path.join(dir, 'antigravity-ls.json');
+    const normalizedAddr = lsAddress.trim().replace(/^localhost:/i, '127.0.0.1:');
     fs.writeFileSync(
       linkPath,
       JSON.stringify(
         {
-          lsAddress,
+          lsAddress: normalizedAddr,
           csrfToken,
           appDataDir:
             process.env.ANTIGRAVITY_APP_DATA_DIR ||

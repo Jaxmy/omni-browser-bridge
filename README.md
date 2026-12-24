@@ -6,7 +6,7 @@
 
 *视觉画面 + 按需 F12 DOM 空间对齐 —— 让本地前沿 AI 客户端直接「看见」并操作你正在浏览的网页*
 
-[![Version](https://img.shields.io/badge/version-v0.2.1-blue)](https://github.com/Jaxmy/omni-browser-bridge/releases)
+[![Version](https://img.shields.io/badge/version-v0.2.2-blue)](https://github.com/Jaxmy/omni-browser-bridge/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)](https://github.com/Jaxmy/omni-browser-bridge/releases)
 [![Browser](https://img.shields.io/badge/browser-Edge%20%7C%20Chrome-4285F4)](https://github.com/Jaxmy/omni-browser-bridge)
@@ -102,7 +102,7 @@ omni-browser-bridge/
 
 ### 方式一：使用 Windows 独立发布包（推荐）
 
-1. 前往 [Releases](https://github.com/Jaxmy/omni-browser-bridge/releases) 下载最新的 `OmniPage-Bridge-v0.2.1-win-x64.zip`；
+1. 前往 [Releases](https://github.com/Jaxmy/omni-browser-bridge/releases) 下载最新的 `OmniPage-Bridge-v0.2.2-win-x64.zip`；
 2. 解压到一个**固定目录**（例如 `D:\Tools\OmniPage-Bridge`，**安装后请勿随意移动或删除该目录**）；
 3. 双击目录中的 **`一键安装.bat`**（或在 PowerShell 中执行 `.\scripts\install-win.ps1`）：
    - 自动安装静默 Native Host 启动器至 `%USERPROFILE%\.omni-bridge\`；
@@ -170,14 +170,14 @@ npm.cmd run package:win
 ## 测试结果
 
 - **类型检查**：`packages/shared`、`apps/bridge-daemon`、`apps/extension` 全量 `tsc --noEmit` 零错误通过；
-- **单元测试**：`npm.cmd run test:unit` 共 **16/16** 项全部通过（覆盖 OKLCH 配色对比度、安全鉴权 Origin/Bearer 校验、高危域拦截、4 元组元素定位、Daemon HTTP/WS 路由与 MCP 工具调用）；
+- **单元测试**：`npm.cmd run test:unit` 共 **17/17** 项全部通过（覆盖 OKLCH 配色对比度、安全鉴权 Origin/Bearer 校验、高危域拦截、4 元组元素定位、Daemon HTTP/WS 路由、MCP 工具调用与跨重启 `page-bindings.json` 页面绑定持久化）；
 - **独立发布包冒烟**：已验证 `OmniPage-Bridge-v0.2.0-win-x64` 脱离源码仓与 `devDependencies` 后独立启动 `/health`、`OPTIONS 204` CORS 预检、`/api/backend/ensure-ready`、`/api/sessions`、`/api/models` 全部正常。
 
 ## 当前版本与路线图
 
-**当前版本：v0.2.1**
+**当前版本：v0.2.2**
 
-已实现：Edge/Chrome MV3 侧边栏与按需显隐悬浮球（仅在侧边栏打开时显示）、发光六边形科技感 Logo UI、三级按需 F12 CDP、Antigravity 桌面端/CLI + Claude Code + Codex + 通用多模态 API 桥接、跨重启同网页历史会话自动续接与新网页自动新开、系统提示词去重、动态模型同步、完整 GFM 表格与嵌套列表渲染、Windows 零弹窗静默独立发布包。
+已实现：Edge/Chrome MV3 侧边栏与按需显隐悬浮球、发光六边形科技感 Logo UI、三级按需 F12 CDP、Antigravity 桌面端自愈重连（`PreInvocation` 实时端口同步 + 官方 `agy` 共享引擎无缝兜底）、CLI 极速应答优化（按需视觉截屏 + 禁用冗余技能展开 + 精简上下文）、通用 `page-bindings.json` 跨重启网页-历史对话绑定与手动切换记忆、动态模型同步、完整 GFM 表格与嵌套列表渲染、Windows 零弹窗静默独立发布包。
 
 **后续规划：**
 

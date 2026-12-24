@@ -13,6 +13,7 @@ import {
 } from '../src/native-protocol.js';
 import { buildPcm16MonoWavBuffer } from '../src/voice/local-stt-tts-engine.js';
 import { BridgeDaemonServer } from '../src/server.js';
+import { BridgeStorage } from '../src/storage.js';
 
 describe('@omnibridge/bridge-daemon — Native Protocol & Audio WAV', () => {
   it('decodes fragmented and concatenated 4-byte LE Native Messaging frames', () => {
@@ -264,5 +265,80 @@ describe('@omnibridge/bridge-daemon — Server Auth, Dual Browser MCP & CLI Adap
     expect(daemon.codexAdapter.getDesktopHandoffCommand('sess-sync')).toBe(
       'codex resume codex-thread-42'
     );
+  });
+
+  it('persists page-to-session bindings, manual history switches, and +New Chat across restarts', () => {
+    const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnibridge-persist-'));
+    try {
+      const s1 = new BridgeStorage(persistDir);
+      const pageA = 'https://docs.example.com/vector/quickstart/';
+      const pageB = 'https://docs.example.com/clickhouse/intro';
+
+      // 1. First open on Page A -> creates sessionA and saves turns
+      const rA1 = s1.resolveSessionForPage({ pageUrl: pageA, pageTitle: 'Vector' });
+      expect(rA1.action).toBe('created');
+      s1.appendSessionTurn({
+        turnId: 't-a1',
+        sessionId: rA1.sessionId,
+        sourceMode: 'mode-b-cli',
+        role: 'user',
+        modality: 'text',
+        content: '什么是 stdin 源',
+        timestamp: 1000,
+      });
+      s1.upsertSessionMeta(rA1.sessionId, { pageUrl: pageA, pageTitle: 'Vector' });
+
+      // 2. Open Page B -> creates isolated sessionB
+      const rB1 = s1.resolveSessionForPage({ pageUrl: pageB, pageTitle: 'ClickHouse' });
+      expect(rB1.action).toBe('created');
+      expect(rB1.sessionId).not.toBe(rA1.sessionId);
+      s1.appendSessionTurn({
+        turnId: 't-b1',
+        sessionId: rB1.sessionId,
+        sourceMode: 'mode-b-cli',
+        role: 'user',
+        modality: 'text',
+        content: '什么是 OLAP',
+        timestamp: 2000,
+      });
+      s1.upsertSessionMeta(rB1.sessionId, { pageUrl: pageB, pageTitle: 'ClickHouse' });
+
+      // 3. Simulate full restart (brand-new BridgeStorage reading same disk directory)
+      const s2 = new BridgeStorage(persistDir);
+      const rA2 = s2.resolveSessionForPage({
+        pageUrl: 'https://docs.example.com/vector/quickstart#section-2',
+      });
+      expect(rA2.action).toBe('resumed');
+      expect(rA2.sessionId).toBe(rA1.sessionId);
+      expect(rA2.turns.length).toBe(1);
+
+      // 4. User manually switches Page A to historical sessionB -> persists across restart!
+      s2.bindPageToSession(pageA, rB1.sessionId, 'manual-switch');
+      const s3 = new BridgeStorage(persistDir);
+      const rA3 = s3.resolveSessionForPage({ pageUrl: pageA });
+      expect(rA3.action).toBe('resumed');
+      expect(rA3.sessionId).toBe(rB1.sessionId);
+      expect(rA3.bindingSource).toBe('manual-switch');
+      // Page B still bound to sessionB independently
+      expect(s3.resolveSessionForPage({ pageUrl: pageB }).sessionId).toBe(rB1.sessionId);
+
+      // 5. User clicks +New Chat on Page A -> persists new-chat binding across restart, old chats stay in history!
+      const rNew = s3.resolveSessionForPage({ pageUrl: pageA, forceNew: true });
+      expect(rNew.action).toBe('created');
+      expect(rNew.sessionId).not.toBe(rB1.sessionId);
+
+      const s4 = new BridgeStorage(persistDir);
+      const rAfterNew = s4.resolveSessionForPage({ pageUrl: pageA });
+      expect(rAfterNew.action).toBe('resumed');
+      expect(rAfterNew.sessionId).toBe(rNew.sessionId);
+      expect(rAfterNew.bindingSource).toBe('new-chat');
+      expect(s4.listSessions().length).toBe(2);
+
+      // 6. Deleting sessionB cleans up Page B's binding cleanly
+      s4.deleteSession(rB1.sessionId);
+      expect(s4.getPageBinding(pageB)).toBeNull();
+    } finally {
+      fs.rmSync(persistDir, { recursive: true, force: true });
+    }
   });
 });

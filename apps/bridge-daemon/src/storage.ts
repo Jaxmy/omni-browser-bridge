@@ -31,6 +31,12 @@ export function normalizePageUrl(rawUrl?: string): string {
   }
 }
 
+export interface PageSessionBinding {
+  sessionId: string;
+  updatedAt: number;
+  source: 'auto' | 'manual-switch' | 'new-chat';
+}
+
 export class BridgeStorage {
   readonly baseDir: string;
   readonly bundlesDir: string;
@@ -38,6 +44,7 @@ export class BridgeStorage {
   readonly sessionsDir: string;
   private readonly authFile: string;
   private readonly lockFile: string;
+  private readonly pageBindingsFile: string;
 
   constructor(customBaseDir?: string) {
     this.baseDir = customBaseDir ?? path.join(os.homedir(), '.omni-bridge');
@@ -46,6 +53,7 @@ export class BridgeStorage {
     this.sessionsDir = path.join(this.baseDir, 'sessions');
     this.authFile = path.join(this.baseDir, 'auth.json');
     this.lockFile = path.join(this.baseDir, 'daemon.json');
+    this.pageBindingsFile = path.join(this.sessionsDir, 'page-bindings.json');
 
     for (const dir of [
       this.baseDir,
@@ -254,13 +262,16 @@ export class BridgeStorage {
   ): SessionSummary {
     const existing = this.getSessionMeta(sessionId);
     const now = Date.now();
-    const effectivePageUrl = patch.pageUrl ?? existing?.pageUrl;
+    // Preserve the session's original bound webpage URL once set so cross-tab sends
+    // can NEVER hijack an older conversation onto a brand-new webpage!
+    const effectivePageUrl = existing?.pageUrl || patch.pageUrl;
     const effectiveNormUrl =
-      patch.normalizedUrl ??
-      (effectivePageUrl ? normalizePageUrl(effectivePageUrl) : existing?.normalizedUrl);
+      existing?.normalizedUrl ||
+      patch.normalizedUrl ||
+      (effectivePageUrl ? normalizePageUrl(effectivePageUrl) : undefined);
     const next: SessionSummary = {
       sessionId,
-      title: patch.title || existing?.title || patch.pageTitle || '新对话',
+      title: existing?.title || patch.title || patch.pageTitle || '新对话',
       createdAt: existing?.createdAt ?? now,
       updatedAt: patch.updatedAt ?? now,
       turnCount:
@@ -273,7 +284,7 @@ export class BridgeStorage {
       model: patch.model ?? existing?.model,
       pageUrl: effectivePageUrl,
       normalizedUrl: effectiveNormUrl,
-      pageTitle: patch.pageTitle ?? existing?.pageTitle,
+      pageTitle: existing?.pageTitle || patch.pageTitle,
       externalThreadId: patch.externalThreadId ?? existing?.externalThreadId,
     };
     fs.writeFileSync(
@@ -282,6 +293,111 @@ export class BridgeStorage {
       'utf8'
     );
     return next;
+  }
+
+  private readPageBindings(): Record<string, PageSessionBinding> {
+    if (!fs.existsSync(this.pageBindingsFile)) return {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.pageBindingsFile, 'utf8'));
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private writePageBindings(map: Record<string, PageSessionBinding>): void {
+    fs.writeFileSync(this.pageBindingsFile, JSON.stringify(map, null, 2), 'utf8');
+  }
+
+  getPageBinding(pageUrl: string): PageSessionBinding | null {
+    const norm = normalizePageUrl(pageUrl);
+    if (!norm) return null;
+    const map = this.readPageBindings();
+    return map[norm] ?? null;
+  }
+
+  bindPageToSession(
+    pageUrl: string,
+    sessionId: string,
+    source: PageSessionBinding['source'] = 'auto'
+  ): void {
+    const norm = normalizePageUrl(pageUrl);
+    if (!norm || !sessionId) return;
+    const map = this.readPageBindings();
+    map[norm] = {
+      sessionId,
+      updatedAt: Date.now(),
+      source,
+    };
+    this.writePageBindings(map);
+  }
+
+  hasSessionOnDisk(sessionId: string): boolean {
+    return (
+      fs.existsSync(this.sessionFilePath(sessionId)) ||
+      fs.existsSync(this.sessionMetaFilePath(sessionId))
+    );
+  }
+
+  resolveSessionForPage(params: {
+    pageUrl?: string;
+    pageTitle?: string;
+    forceNew?: boolean;
+  }): {
+    action: 'resumed' | 'created';
+    sessionId: string;
+    meta: SessionSummary | null;
+    turns: CanonicalTurn[];
+    bindingSource: PageSessionBinding['source'];
+  } {
+    const pageUrl = (params.pageUrl || '').trim();
+    const norm = normalizePageUrl(pageUrl);
+
+    if (!params.forceNew && norm) {
+      // Priority 1: Explicit or previously recorded persistent binding for this exact webpage
+      const binding = this.getPageBinding(norm);
+      if (binding?.sessionId) {
+        const meta = this.getSessionMeta(binding.sessionId);
+        const turns = this.getSessionTurns(binding.sessionId);
+        // Honor 'new-chat' binding even if 0 turns so reopening SidePanel doesn't snap back to an older chat!
+        if (binding.source === 'new-chat' || meta || turns.length > 0) {
+          return {
+            action: 'resumed',
+            sessionId: binding.sessionId,
+            meta,
+            turns,
+            bindingSource: binding.source,
+          };
+        }
+      }
+
+      // Priority 2: Fallback to most recent saved session whose normalizedUrl matches this webpage
+      const matched = this.findLatestSessionByUrl(pageUrl);
+      if (matched) {
+        this.bindPageToSession(pageUrl, matched.sessionId, 'auto');
+        return {
+          action: 'resumed',
+          sessionId: matched.sessionId,
+          meta: matched,
+          turns: this.getSessionTurns(matched.sessionId),
+          bindingSource: 'auto',
+        };
+      }
+    }
+
+    // Priority 3: New webpage (or explicit + New Chat) -> allocate fresh sessionId and persist binding
+    const newSid = `session-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const source: PageSessionBinding['source'] = params.forceNew ? 'new-chat' : 'auto';
+    if (norm) {
+      this.bindPageToSession(pageUrl, newSid, source);
+    }
+    return {
+      action: 'created',
+      sessionId: newSid,
+      meta: null,
+      turns: [],
+      bindingSource: source,
+    };
   }
 
   findLatestSessionByUrl(pageUrl: string): SessionSummary | null {
@@ -303,6 +419,7 @@ export class BridgeStorage {
     const summaries = new Map<string, SessionSummary>();
 
     for (const f of files) {
+      if (f === 'page-bindings.json') continue;
       if (f.endsWith('.meta.json')) {
         try {
           const meta = JSON.parse(
@@ -319,6 +436,7 @@ export class BridgeStorage {
 
     // Also include legacy .json session files that predate .meta.json
     for (const f of files) {
+      if (f === 'page-bindings.json') continue;
       if (f.endsWith('.json') && !f.endsWith('.meta.json')) {
         const sid = f.slice(0, -'.json'.length);
         if (!summaries.has(sid)) {
@@ -359,6 +477,18 @@ export class BridgeStorage {
           // Ignore unlink error
         }
       }
+    }
+    // Remove any page bindings pointing to the deleted session
+    const bindings = this.readPageBindings();
+    let changed = false;
+    for (const [urlKey, b] of Object.entries(bindings)) {
+      if (b.sessionId === sessionId) {
+        delete bindings[urlKey];
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.writePageBindings(bindings);
     }
     return removed;
   }

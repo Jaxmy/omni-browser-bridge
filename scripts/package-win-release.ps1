@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "0.2.1",
+  [string]$Version = "0.2.2",
   [switch]$SkipBuild
 )
 
@@ -218,6 +218,9 @@ if (-not $SkipMcp) {
   }
   $HooksMap["omni-browser-bridge-sync"] = @{
     SessionStart = @(
+      @{ type = "command"; command = "`"$NodeExe`" `"$SyncHookMjsPath`""; timeout = 5 }
+    )
+    PreInvocation = @(
       @{ type = "command"; command = "`"$NodeExe`" `"$SyncHookMjsPath`""; timeout = 5 }
     )
   }

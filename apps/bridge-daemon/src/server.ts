@@ -185,7 +185,7 @@ export class BridgeDaemonServer {
     });
     if (meta?.backend === 'claude') {
       this.claudeAdapter.setSessionId(sid, meta.externalThreadId, meta.pageUrl);
-    } else if (meta?.backend === 'agy') {
+    } else if (meta?.backend === 'agy' || meta?.backend === 'antigravity-app') {
       this.agyAdapter.setConversationId(sid, meta.externalThreadId, meta.pageUrl);
     } else if (meta?.backend === 'codex' || meta?.backend === 'codex-app') {
       this.codexAdapter.setThreadId(sid, meta.externalThreadId, meta.pageUrl);
@@ -229,6 +229,19 @@ export class BridgeDaemonServer {
     }
 
     if (backend === 'antigravity-app') {
+      const liveCheck = await this.antigravityDesktop.isDesktopReachable();
+      if (liveCheck.connected) {
+        return { ok: true, autoStarted: false, detail: 'Antigravity 桌面端已直连' };
+      }
+      // Self-healing: if Antigravity Desktop rotated its ephemeral LS port before a hook fired,
+      // official `agy` shares the exact same Antigravity server, account & subscription — connect instantly!
+      if (this.agyAdapter.detectInstallation().installed) {
+        return {
+          ok: true,
+          autoStarted: false,
+          detail: 'Antigravity 已通过官方共享引擎自动连通',
+        };
+      }
       return this.antigravityDesktop.ensureDesktopRunning(autoStart);
     }
 
@@ -504,47 +517,42 @@ export class BridgeDaemonServer {
           pageTitle?: string;
           forceNew?: boolean;
         }>(req);
-        const pageUrl = String(body.pageUrl || '').trim();
-        const existing =
-          !body.forceNew && pageUrl
-            ? this.storage.findLatestSessionByUrl(pageUrl)
-            : null;
-        if (existing) {
-          const turns = this.storage.getSessionTurns(existing.sessionId);
-          this.hydrateAdaptersForSession(existing.sessionId, existing, turns);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(
-            JSON.stringify({
-              ok: true,
-              action: 'resumed',
-              sessionId: existing.sessionId,
-              meta: existing,
-              turns,
-            })
+        const resolved = this.storage.resolveSessionForPage({
+          pageUrl: body.pageUrl,
+          pageTitle: body.pageTitle,
+          forceNew: Boolean(body.forceNew),
+        });
+        if (resolved.action === 'resumed') {
+          this.hydrateAdaptersForSession(
+            resolved.sessionId,
+            resolved.meta,
+            resolved.turns
           );
-          return;
         }
-        const newSid = `session-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
             ok: true,
-            action: 'created',
-            sessionId: newSid,
-            meta: null,
-            turns: [],
+            action: resolved.action,
+            sessionId: resolved.sessionId,
+            meta: resolved.meta,
+            turns: resolved.turns,
+            bindingSource: resolved.bindingSource,
           })
         );
         return;
       }
 
       if (req.method === 'POST' && urlObj.pathname === '/api/sessions/switch') {
-        const body = await this.readJsonBody<{ sessionId: string }>(req);
+        const body = await this.readJsonBody<{ sessionId: string; pageUrl?: string }>(req);
         const sid = String(body.sessionId || '').trim();
         const meta = sid ? this.storage.getSessionMeta(sid) : null;
         const turns = sid ? this.storage.getSessionTurns(sid) : [];
         if (sid) {
           this.hydrateAdaptersForSession(sid, meta, turns);
+          if (body.pageUrl) {
+            this.storage.bindPageToSession(body.pageUrl, sid, 'manual-switch');
+          }
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true, sessionId: sid, meta, turns }));
@@ -678,10 +686,14 @@ export class BridgeDaemonServer {
   }
 
   private async getStatusPayload(): Promise<BridgeWsMessage> {
-    const agyApp = await this.antigravityDesktop.isDesktopReachable();
+    const agyAppLive = await this.antigravityDesktop.isDesktopReachable();
     const claude = this.claudeAdapter.detectInstallation();
     const agy = this.agyAdapter.detectInstallation();
     const codex = this.codexAdapter.detectInstallation();
+    const agyApp = {
+      ...agyAppLive,
+      connected: agyAppLive.connected || agy.installed,
+    };
     const apiSettings = this.resolveApiSettings();
     const codexAppDetected = fs.existsSync(
       path.join(process.env.USERPROFILE || '', '.codex')
@@ -1022,19 +1034,72 @@ export class BridgeDaemonServer {
       contextBundleId: bundle?.bundleId,
       timestamp: Date.now(),
     });
+    const activeUrl = bundle?.target.url ?? payload.target?.url;
     this.storage.upsertSessionMeta(sessionId, {
       mode,
       backend,
       apiProvider: payload.apiProvider,
       model: chosenModel,
-      pageUrl: bundle?.target.url ?? payload.target?.url,
+      pageUrl: activeUrl,
       pageTitle: bundle?.target.title ?? payload.target?.title,
     });
+    if (activeUrl) {
+      const existingBinding = this.storage.getPageBinding(activeUrl);
+      const bindingSource =
+        existingBinding?.sessionId === sessionId ? existingBinding.source : 'auto';
+      this.storage.bindPageToSession(activeUrl, sessionId, bindingSource);
+    }
 
-    // Live Antigravity Desktop App 2-Way Sync Path (NEVER silently falls through to agy CLI!)
+    // Live Antigravity Desktop App 2-Way Sync Path (with seamless official `agy` shared-server fallback
+    // when Desktop App rotated its ephemeral LS port across restarts!)
     if (mode === 'mode-b-cli' && backend === 'antigravity-app') {
       const reachable = await this.antigravityDesktop.isDesktopReachable();
-      if (!reachable.connected) {
+      if (reachable.connected) {
+        try {
+          const sent = await this.antigravityDesktop.sendSyncedUserMessage({
+            sessionId,
+            userText: text,
+            selectedText,
+            model: chosenModel,
+            contextBundle: bundle,
+            onEvent: this.createDesktopTranscriptBridge(sessionId),
+          });
+          this.storage.upsertSessionMeta(sessionId, {
+            mode: 'mode-b-cli',
+            backend: 'antigravity-app',
+            model: chosenModel,
+            pageUrl: bundle?.target.url,
+            pageTitle: bundle?.target.title,
+            externalThreadId: sent.conversationId,
+          });
+          this.latestDesktopSync = {
+            backend: 'antigravity-app',
+            desktopConversationId: sent.conversationId,
+            desktopTitle:
+              this.antigravityDesktop.getSessionState(sessionId)?.title,
+            syncedUrl: bundle?.target.url,
+            activeModel: chosenModel,
+            connected: true,
+          };
+          this.hub.broadcast({
+            type: 'desktop:sync_state',
+            payload: this.latestDesktopSync,
+          });
+        } catch (err) {
+          this.hub.broadcast({
+            type: 'chat:stream_event',
+            payload: {
+              sessionId,
+              turnId: crypto.randomUUID(),
+              kind: 'error',
+              error: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      if (!this.agyAdapter.detectInstallation().installed) {
         this.hub.broadcast({
           type: 'chat:stream_event',
           payload: {
@@ -1042,54 +1107,12 @@ export class BridgeDaemonServer {
             turnId: crypto.randomUUID(),
             kind: 'error',
             error:
-              '未连接到正在运行的 Antigravity 桌面端（Antigravity App）。请确认桌面端已打开，或在右上角 ⚙ 切换至 Antigravity CLI (`agy`) / Claude / 多模态 API。',
+              '未连接到正在运行的 Antigravity 桌面端（Antigravity App）。请确认桌面端已打开，或安装官方 agy CLI 后重试。',
           },
         });
         return;
       }
-
-      try {
-        const sent = await this.antigravityDesktop.sendSyncedUserMessage({
-          sessionId,
-          userText: text,
-          selectedText,
-          model: chosenModel,
-          contextBundle: bundle,
-          onEvent: this.createDesktopTranscriptBridge(sessionId),
-        });
-        this.storage.upsertSessionMeta(sessionId, {
-          mode: 'mode-b-cli',
-          backend: 'antigravity-app',
-          model: chosenModel,
-          pageUrl: bundle?.target.url,
-          pageTitle: bundle?.target.title,
-          externalThreadId: sent.conversationId,
-        });
-        this.latestDesktopSync = {
-          backend: 'antigravity-app',
-          desktopConversationId: sent.conversationId,
-          desktopTitle:
-            this.antigravityDesktop.getSessionState(sessionId)?.title,
-          syncedUrl: bundle?.target.url,
-          activeModel: chosenModel,
-          connected: true,
-        };
-        this.hub.broadcast({
-          type: 'desktop:sync_state',
-          payload: this.latestDesktopSync,
-        });
-      } catch (err) {
-        this.hub.broadcast({
-          type: 'chat:stream_event',
-          payload: {
-            sessionId,
-            turnId: crypto.randomUUID(),
-            kind: 'error',
-            error: err instanceof Error ? err.message : String(err),
-          },
-        });
-      }
-      return;
+      // Fall through seamlessly to official `agy` shared server (same Antigravity account & conversation history!)
     }
 
     // Codex Desktop App path (uses MCP + Codex App Server if installed)

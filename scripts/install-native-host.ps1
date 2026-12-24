@@ -138,6 +138,13 @@ if (-not $SkipMcp) {
         timeout = 5
       }
     )
+    PreInvocation = @(
+      @{
+        type = "command"
+        command = "`"$NodeExe`" `"$SyncHookMjsPath`""
+        timeout = 5
+      }
+    )
   }
   [System.IO.File]::WriteAllText($HooksFile, ($HooksMap | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
   Write-Host "[Configured Antigravity Desktop Auto-Sync Hook] $HooksFile" -ForegroundColor Green

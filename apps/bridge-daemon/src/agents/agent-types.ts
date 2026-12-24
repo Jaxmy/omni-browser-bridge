@@ -40,10 +40,16 @@ export interface LocalAgentAdapter {
 export const OMNIBRIDGE_CONCISE_SYSTEM_ROLE = [
   '<SYSTEM_ROLE>',
   '你是桥接在用户浏览器与桌面端之间的网页阅读与操作助手（通过 omni-browser-bridge MCP 读写当前页面）。',
-  '核心原则：严格、直接响应 <USER_INSTRUCTION> 中的具体问题；若存在 <USER_SELECTED_TEXT> 或 <USER_LASSO_REGION>，将其视为用户提问的唯一焦点对象。',
-  '能力提示：仅在用户明确要求时调用工具——术语高亮用 browser_highlight_elements，思维导图总结用 browser_render_mindmap（绑定 [E1] 原文引用），原地翻译/改写用 browser_modify_element。',
+  '核心原则：直接、精炼地回答 <USER_INSTRUCTION>；若有 <USER_SELECTED_TEXT> 或 <USER_LASSO_REGION>，将其视为唯一焦点对象。',
+  '效率要求：普通提问、概念解释或划词解读请直接文字作答，不要调用多余工具或读取本地文件；仅当用户明确要求高亮、跳转、改写、快照或生成思维导图时，才调用对应 browser_* 工具。',
   '</SYSTEM_ROLE>',
 ].join('\n');
+
+export function isVisualQuery(text: string): boolean {
+  return /图|截|画|界面|样式|颜色|布局|排版|公式|架构|流程图|看到|看下|视觉|UI|screenshot|image|chart|diagram|visual|layout|color/i.test(
+    text || ''
+  );
+}
 
 const executableCache = new Map<
   string,
@@ -146,6 +152,7 @@ export function composeMultimodalAgentPrompt(params: {
   contextBundle?: ContextBundle;
   includeSystemInstruction?: boolean;
   includeFullPageContext?: boolean;
+  includeVisual?: boolean;
 }): { promptText: string; imagePaths: string[] } {
   const sections: string[] = [];
   const imagePaths: string[] = [];
@@ -163,13 +170,24 @@ export function composeMultimodalAgentPrompt(params: {
   // 2. User's live mouse-highlighted text on webpage
   if (activeSelection) {
     sections.push(
-      `<USER_SELECTED_TEXT>\n${activeSelection.slice(0, 2000)}\n</USER_SELECTED_TEXT>`
+      `<USER_SELECTED_TEXT>\n${activeSelection.slice(0, 1500)}\n</USER_SELECTED_TEXT>`
     );
   }
 
-  // 3. User's drawn Lasso/Box region & local image attachments
-  if (bundle?.bundleDiskDir) {
-    for (const fname of ['region-crop.png', 'annotated-overlay.png', 'overview.png']) {
+  const isLasso =
+    bundle?.selection.mode === 'lasso' || bundle?.selection.mode === 'box';
+  const wantVisual =
+    isLasso ||
+    params.includeVisual === true ||
+    isVisualQuery(params.userText) ||
+    Boolean(bundle?.userAttachments?.length);
+
+  // 3. Only attach local screenshots/files when user drew a Lasso, attached files, or asked a visual question!
+  if (bundle?.bundleDiskDir && wantVisual) {
+    const preferredImages = isLasso
+      ? ['region-crop.png', 'annotated-overlay.png']
+      : ['overview.png'];
+    for (const fname of preferredImages) {
       const p = path.join(bundle.bundleDiskDir, fname);
       if (fs.existsSync(p)) {
         imagePaths.push(p);
@@ -183,16 +201,13 @@ export function composeMultimodalAgentPrompt(params: {
     }
   }
 
-  if (
-    bundle &&
-    (bundle.selection.mode === 'lasso' || bundle.selection.mode === 'box')
-  ) {
+  if (bundle && isLasso) {
     const b = bundle.selection.boundingBox;
     const lassoElems = bundle.elements
-      .slice(0, 15)
+      .slice(0, 10)
       .map(
         (el) =>
-          `[${el.refId}] <${el.tag}> "${el.textSnippet.replace(/\s+/g, ' ').slice(0, 120)}"`
+          `[${el.refId}] <${el.tag}> "${el.textSnippet.replace(/\s+/g, ' ').slice(0, 100)}"`
       )
       .join('\n');
     sections.push(
@@ -212,23 +227,24 @@ export function composeMultimodalAgentPrompt(params: {
     sections.push(params.crossModeHandoff);
   }
 
-  // 4. Passive page background context (only when explicitly requested, e.g., first turn)
+  // 4. Compact passive page background context (only on first turn or URL change, trimmed to prevent thinking bloat!)
   if (bundle && params.includeFullPageContext !== false) {
+    const maxElems = activeSelection ? 6 : 12;
+    const maxExcerpt = activeSelection ? 700 : 1600;
     const manifestCompact = bundle.elements
-      .slice(0, 24)
+      .slice(0, maxElems)
       .map(
         (el) =>
-          `[${el.refId}] <${el.tag}> ${el.textSnippet.replace(/\s+/g, ' ').slice(0, 90)}`
+          `[${el.refId}] <${el.tag}> ${el.textSnippet.replace(/\s+/g, ' ').slice(0, 70)}`
       )
       .join('\n');
 
     const rawPageBlock = [
       `页面标题: ${bundle.target.title}`,
       `页面地址: ${bundle.target.url}`,
-      imagePaths[0] ? `页面截图路径: ${imagePaths[0]}` : '',
       manifestCompact ? `可见元素索引:\n${manifestCompact}` : '',
       bundle.pageReadableExcerpt
-        ? `正文摘录:\n${bundle.pageReadableExcerpt.slice(0, 3200)}`
+        ? `正文摘录:\n${bundle.pageReadableExcerpt.slice(0, maxExcerpt)}`
         : '',
     ]
       .filter(Boolean)
