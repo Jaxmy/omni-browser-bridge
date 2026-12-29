@@ -994,8 +994,15 @@ export class BridgeDaemonServer {
     userAttachments?: UserAttachment[];
     target?: ContextBundle['target'];
   }): Promise<void> {
-    const { sessionId, mode, backend, text, modality, selectedText, audioWavBase64 } =
-      payload;
+    const { mode, backend, text, modality, selectedText, audioWavBase64 } = payload;
+    const rawPageUrl = payload.contextBundle?.target.url ?? payload.target?.url;
+    const rawPageTitle = payload.contextBundle?.target.title ?? payload.target?.title;
+    const safeSession = this.storage.ensureSafeSessionForTurn({
+      requestedSessionId: payload.sessionId,
+      pageUrl: rawPageUrl,
+      pageTitle: rawPageTitle,
+    });
+    const sessionId = safeSession.sessionId;
     const chosenModel = this.resolveDefaultModel(
       mode,
       backend,

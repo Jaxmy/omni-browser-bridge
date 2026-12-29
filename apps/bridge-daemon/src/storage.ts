@@ -385,11 +385,13 @@ export class BridgeStorage {
       }
     }
 
-    // Priority 3: New webpage (or explicit + New Chat) -> allocate fresh sessionId and persist binding
+    // Priority 3: New webpage (or explicit + New Chat) -> allocate fresh sessionId
+    // Only write to page-bindings.json immediately for explicit `new-chat`;
+    // passive browsing (`auto`) binds when the user actually sends their first turn!
     const newSid = `session-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const source: PageSessionBinding['source'] = params.forceNew ? 'new-chat' : 'auto';
-    if (norm) {
-      this.bindPageToSession(pageUrl, newSid, source);
+    if (norm && params.forceNew) {
+      this.bindPageToSession(pageUrl, newSid, 'new-chat');
     }
     return {
       action: 'created',
@@ -398,6 +400,69 @@ export class BridgeStorage {
       turns: [],
       bindingSource: source,
     };
+  }
+
+  /**
+   * Ironclad server-side guard: prevents turns from Webpage B from EVER being appended
+   * into Webpage A's session (or legacy `session-main`), unless the user explicitly
+   * bound Webpage B to that historical session via `manual-switch`.
+   */
+  ensureSafeSessionForTurn(params: {
+    requestedSessionId?: string;
+    pageUrl?: string;
+    pageTitle?: string;
+  }): { sessionId: string; isolated: boolean } {
+    const reqSid = (params.requestedSessionId || '').trim();
+    const pageUrl = (params.pageUrl || '').trim();
+    const normUrl = normalizePageUrl(pageUrl);
+
+    if (!reqSid) {
+      const resolved = this.resolveSessionForPage({
+        pageUrl,
+        pageTitle: params.pageTitle,
+      });
+      return { sessionId: resolved.sessionId, isolated: true };
+    }
+
+    if (!normUrl) {
+      return { sessionId: reqSid, isolated: false };
+    }
+
+    const existingMeta = this.getSessionMeta(reqSid);
+    const pageBinding = this.getPageBinding(pageUrl);
+
+    // If user explicitly manually switched THIS webpage to reqSid, honor it!
+    if (
+      pageBinding &&
+      pageBinding.sessionId === reqSid &&
+      pageBinding.source === 'manual-switch'
+    ) {
+      return { sessionId: reqSid, isolated: false };
+    }
+
+    // If reqSid is already owned by a DIFFERENT webpage (or archive), isolate strictly!
+    if (
+      existingMeta &&
+      existingMeta.normalizedUrl &&
+      existingMeta.normalizedUrl !== normUrl
+    ) {
+      const resolved = this.resolveSessionForPage({
+        pageUrl,
+        pageTitle: params.pageTitle,
+      });
+      return { sessionId: resolved.sessionId, isolated: true };
+    }
+
+    // Never allow legacy 'session-main' to absorb new pages unless explicitly manual-switched above
+    if (reqSid === 'session-main' && existingMeta && existingMeta.turnCount > 0) {
+      const resolved = this.resolveSessionForPage({
+        pageUrl,
+        pageTitle: params.pageTitle,
+      });
+      return { sessionId: resolved.sessionId, isolated: true };
+    }
+
+    return { sessionId: reqSid, isolated: false };
   }
 
   findLatestSessionByUrl(pageUrl: string): SessionSummary | null {

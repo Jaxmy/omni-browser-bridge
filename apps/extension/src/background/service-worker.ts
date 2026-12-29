@@ -34,7 +34,7 @@ let daemonConnected = false;
 let latestDaemonStatus: Extract<BridgeWsMessage, { type: 'daemon:status' }>['payload'] | null =
   null;
 
-let currentSessionId = 'session-main';
+let currentSessionId = '';
 let manualSessionPinned = false;
 let setupCompleted = false;
 let prefsLoaded = false;
@@ -72,9 +72,6 @@ async function loadPersistedPrefs(): Promise<void> {
         if (saved) {
           if (typeof saved.setupCompleted === 'boolean') {
             setupCompleted = saved.setupCompleted;
-          }
-          if (typeof saved.sessionId === 'string' && saved.sessionId.trim()) {
-            currentSessionId = saved.sessionId.trim();
           }
           if (saved.mode) currentMode = saved.mode;
           if (saved.backend) currentBackend = saved.backend;
@@ -897,11 +894,17 @@ chrome.commands?.onCommand.addListener(async (command) => {
 });
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {
+  latestSelectedText = '';
+  latestContextBundle = null;
   broadcastExtensionState(tabId).catch(() => {});
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === 'complete') {
+  if (changeInfo.url) {
+    latestSelectedText = '';
+    latestContextBundle = null;
+    broadcastExtensionState(tabId).catch(() => {});
+  } else if (changeInfo.status === 'complete') {
     broadcastExtensionState(tabId).catch(() => {});
   }
 });
@@ -968,6 +971,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'cs:selection-changed') {
     latestSelectedText = String(message.payload?.selectedText ?? '').trim();
+    broadcastExtensionState(sender.tab?.id).catch(() => {});
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === 'cs:url-changed') {
+    latestSelectedText = '';
+    latestContextBundle = null;
+    manualSessionPinned = false;
     broadcastExtensionState(sender.tab?.id).catch(() => {});
     sendResponse({ ok: true });
     return false;
@@ -1575,31 +1587,55 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         /图|截|画|界面|样式|颜色|布局|排版|公式|架构|流程图|看到|看下|视觉|UI|screenshot|image|chart|diagram|visual|layout|color/i.test(
           userPromptText
         );
-      let bundle = latestContextBundle;
-      const bundleUrlMismatch = Boolean(
-        bundle && target?.url && bundle.target.url !== target.url
-      );
-      if (
-        !bundle ||
-        bundleUrlMismatch ||
-        message.payload.refreshContext ||
-        (needsVisualCapture && !bundle.overviewImageBase64 && !bundle.regionCropBase64)
-      ) {
-        bundle = await captureAlignedContextBundle({
-          selectionMode: 'full-viewport',
-          includeVisualCapture: needsVisualCapture,
-        }).catch(() => null);
+
+      // 1. ALWAYS pull real-time live selection directly from active webpage DOM first
+      //    so stale Turn-1 selection NEVER shadows what the user just highlighted!
+      let liveSelectedText = '';
+      if (target && !target.isRestrictedPage) {
+        const selRes = await sendToContentScript<{ selectedText?: string }>(
+          target.tabId,
+          { type: 'cs:get-live-selection' }
+        );
+        if (selRes.ok && typeof selRes.data?.selectedText === 'string') {
+          liveSelectedText = selRes.data.selectedText.trim();
+        } else if (typeof message.payload.selectedText === 'string') {
+          liveSelectedText = message.payload.selectedText.trim();
+        }
+      } else if (typeof message.payload.selectedText === 'string') {
+        liveSelectedText = message.payload.selectedText.trim();
       }
-      // Guard: if user opened a brand-new webpage and sent a message before SidePanel resolved
-      // the URL session, isolate it into a fresh/matching session for this webpage first!
+      latestSelectedText = liveSelectedText;
+
+      // 2. Keep staged Lasso/Box bundle on same URL; otherwise ALWAYS refresh lightweight live DOM
+      //    context (<15ms when no visual capture needed) so scroll/elements/selection are 100% fresh!
+      const hasFreshLasso =
+        latestContextBundle &&
+        (latestContextBundle.selection.mode === 'lasso' ||
+          latestContextBundle.selection.mode === 'box') &&
+        (!target?.url || latestContextBundle.target.url === target.url);
+      let bundle: ContextBundle | null = hasFreshLasso
+        ? latestContextBundle
+        : await captureAlignedContextBundle({
+            selectionMode: 'full-viewport',
+            includeVisualCapture: needsVisualCapture,
+          }).catch(() => latestContextBundle);
+      if (bundle) {
+        bundle = {
+          ...bundle,
+          selectedText: liveSelectedText || undefined,
+        };
+      }
+
+      // 3. Honor SidePanel sessionId if provided, and enforce per-page URL isolation before dispatch
+      if (typeof message.payload.sessionId === 'string' && message.payload.sessionId.trim()) {
+        currentSessionId = message.payload.sessionId.trim();
+      }
       const normTargetUrl = (target?.url || '').split('#')[0].replace(/\/+$/, '');
       const normSyncedUrl = (lastAutoSyncedUrl || '').split('#')[0].replace(/\/+$/, '');
       if (
-        !manualSessionPinned &&
+        (!currentSessionId || (!manualSessionPinned && normTargetUrl && normTargetUrl !== normSyncedUrl)) &&
         target &&
-        !target.isRestrictedPage &&
-        normTargetUrl &&
-        normTargetUrl !== normSyncedUrl
+        !target.isRestrictedPage
       ) {
         const resolved = await fetch(`${bridgeHttpUrl}/api/sessions/resolve-for-page`, {
           method: 'POST',
@@ -1618,19 +1654,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           await broadcastExtensionState();
         }
       }
-      let liveSelectedText =
-        typeof message.payload.selectedText === 'string'
-          ? message.payload.selectedText.trim()
-          : '';
-      if (!liveSelectedText && target && !target.isRestrictedPage) {
-        const selRes = await sendToContentScript<{ selectedText?: string }>(
-          target.tabId,
-          { type: 'cs:get-live-selection' }
-        );
-        if (selRes.ok && typeof selRes.data?.selectedText === 'string') {
-          liveSelectedText = selRes.data.selectedText.trim();
-        }
-      }
 
       sendWs({
         type: 'chat:send_turn',
@@ -1642,7 +1665,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           model: currentModel,
           text: String(message.payload.text),
           modality: 'text',
-          selectedText: liveSelectedText || undefined,
+          // Pass explicit string (even '') so agent-types NEVER falls back to stale bundle.selectedText!
+          selectedText: liveSelectedText,
           contextBundle: bundle ?? undefined,
           userAttachments: message.payload.userAttachments,
           target: target ?? undefined,

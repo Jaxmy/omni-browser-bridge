@@ -734,19 +734,64 @@ function initOmniBridgeContentEngine(): void {
   });
 
   // Live webpage text selection sync -> immediately surfaces chip in SidePanel
+  // Keep lastCapturedSelection resilient across webpage blur (when user clicks into SidePanel input!)
+  let lastCapturedSelection = '';
   let selTimer: ReturnType<typeof setTimeout> | null = null;
+  const syncLiveSelection = (fromUserPointerInPage = false) => {
+    const liveNow = window.getSelection()?.toString().trim() || '';
+    if (liveNow) {
+      lastCapturedSelection = liveNow.slice(0, 2000);
+    } else if (fromUserPointerInPage || document.hasFocus()) {
+      // Only clear selection when the user actively cleared it inside the focused webpage
+      lastCapturedSelection = '';
+    }
+    chrome.runtime
+      .sendMessage({
+        type: 'cs:selection-changed',
+        payload: { selectedText: lastCapturedSelection },
+      })
+      .catch(() => {});
+  };
+
   document.addEventListener('selectionchange', () => {
     if (selTimer) clearTimeout(selTimer);
-    selTimer = setTimeout(() => {
-      const selectedText = window.getSelection()?.toString().trim() || '';
+    selTimer = setTimeout(() => syncLiveSelection(false), 55);
+  });
+  document.addEventListener('mouseup', () => {
+    setTimeout(() => syncLiveSelection(true), 20);
+  });
+  document.addEventListener('keyup', (e) => {
+    if (e.shiftKey || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Escape') {
+      setTimeout(() => syncLiveSelection(true), 20);
+    }
+  });
+
+  // Track SPA client-side route transitions (GitBook / Next.js / React Router) in real time
+  let lastObservedHref = location.href;
+  const notifyIfUrlChanged = () => {
+    if (location.href !== lastObservedHref) {
+      lastObservedHref = location.href;
+      lastCapturedSelection = '';
       chrome.runtime
         .sendMessage({
-          type: 'cs:selection-changed',
-          payload: { selectedText: selectedText.slice(0, 2000) },
+          type: 'cs:url-changed',
+          payload: { url: location.href, title: document.title },
         })
         .catch(() => {});
-    }, 180);
-  });
+    }
+  };
+  const origPushState = history.pushState.bind(history);
+  history.pushState = (...args) => {
+    origPushState(...args);
+    setTimeout(notifyIfUrlChanged, 30);
+  };
+  const origReplaceState = history.replaceState.bind(history);
+  history.replaceState = (...args) => {
+    origReplaceState(...args);
+    setTimeout(notifyIfUrlChanged, 30);
+  };
+  window.addEventListener('popstate', () => setTimeout(notifyIfUrlChanged, 30));
+  window.addEventListener('hashchange', () => setTimeout(notifyIfUrlChanged, 30));
 
   window.addEventListener('mouseup', (e) => {
     if (pressRafId !== null) {
@@ -1175,8 +1220,13 @@ function initOmniBridgeContentEngine(): void {
       }
 
       case 'cs:get-live-selection': {
+        const liveNow = window.getSelection()?.toString().trim() || '';
+        const effective = liveNow || lastCapturedSelection || '';
         sendResponse({
-          selectedText: window.getSelection()?.toString().trim() || '',
+          selectedText: effective.slice(0, 2000),
+          url: location.href,
+          title: document.title,
+          scrollY: window.scrollY,
           cursor: latestCursor,
         });
         return false;

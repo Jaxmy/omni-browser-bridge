@@ -14,6 +14,7 @@ import {
 import { buildPcm16MonoWavBuffer } from '../src/voice/local-stt-tts-engine.js';
 import { BridgeDaemonServer } from '../src/server.js';
 import { BridgeStorage } from '../src/storage.js';
+import { composeMultimodalAgentPrompt } from '../src/agents/agent-types.js';
 
 describe('@omnibridge/bridge-daemon — Native Protocol & Audio WAV', () => {
   it('decodes fragmented and concatenated 4-byte LE Native Messaging frames', () => {
@@ -337,8 +338,85 @@ describe('@omnibridge/bridge-daemon — Server Auth, Dual Browser MCP & CLI Adap
       // 6. Deleting sessionB cleans up Page B's binding cleanly
       s4.deleteSession(rB1.sessionId);
       expect(s4.getPageBinding(pageB)).toBeNull();
+
+      // 7. Server-side isolation guard: sending a turn for Page C with Page A's sessionId
+      //    (without manual-switch) MUST isolate into a fresh session and NEVER pollute Page A!
+      const pageC = 'https://ui.docs.kafbat.io/configuration/configuration-wizard';
+      const guardRes = s4.ensureSafeSessionForTurn({
+        requestedSessionId: rA1.sessionId,
+        pageUrl: pageC,
+        pageTitle: 'Configuration wizard',
+      });
+      expect(guardRes.isolated).toBe(true);
+      expect(guardRes.sessionId).not.toBe(rA1.sessionId);
+
+      // Explicit manual-switch DOES allow continuing that session on Page C
+      s4.bindPageToSession(pageC, rA1.sessionId, 'manual-switch');
+      const allowedRes = s4.ensureSafeSessionForTurn({
+        requestedSessionId: rA1.sessionId,
+        pageUrl: pageC,
+      });
+      expect(allowedRes.isolated).toBe(false);
+      expect(allowedRes.sessionId).toBe(rA1.sessionId);
     } finally {
       fs.rmSync(persistDir, { recursive: true, force: true });
     }
+  });
+
+  it('strictly honors empty selectedText and never leaks stale bundle.selectedText', () => {
+    const staleBundle = {
+      bundleId: 'b-1',
+      sessionId: 's-1',
+      target: {
+        browser: 'edge' as const,
+        instanceId: 'edge-1',
+        windowId: 1,
+        tabId: 1,
+        url: 'https://ui.docs.kafbat.io/configuration/configuration-wizard',
+        title: 'Configuration wizard',
+        origin: 'https://ui.docs.kafbat.io',
+        locked: false,
+      },
+      viewport: {
+        url: 'https://ui.docs.kafbat.io/configuration/configuration-wizard',
+        title: 'Configuration wizard',
+        tabId: 1,
+        dpr: 1,
+        scrollX: 0,
+        scrollY: 0,
+        innerWidth: 1280,
+        innerHeight: 800,
+        capturedAt: Date.now(),
+      },
+      selection: { mode: 'full-viewport' as const },
+      selectedText: 'cluster',
+      elements: [],
+      engineLevelUsed: 'LEVEL_0_CS' as const,
+      hasCrossOriginFrames: false,
+      hasClosedShadowRoots: false,
+      isPdfOrCanvasHeavy: false,
+    };
+
+    // Case 1: User highlighted new text -> overrides stale bundle.selectedText
+    const p1 = composeMultimodalAgentPrompt({
+      userText: '解释选中的文本',
+      selectedText: 'stateless application',
+      contextBundle: staleBundle,
+      includeSystemInstruction: false,
+      includeFullPageContext: false,
+    });
+    expect(p1.promptText).toContain('stateless application');
+    expect(p1.promptText).not.toContain('cluster');
+
+    // Case 2: User cleared selection ('') -> MUST NOT leak stale 'cluster'
+    const p2 = composeMultimodalAgentPrompt({
+      userText: '继续解释',
+      selectedText: '',
+      contextBundle: staleBundle,
+      includeSystemInstruction: false,
+      includeFullPageContext: false,
+    });
+    expect(p2.promptText).not.toContain('<USER_SELECTED_TEXT>');
+    expect(p2.promptText).not.toContain('cluster');
   });
 });

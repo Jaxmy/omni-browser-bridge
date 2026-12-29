@@ -87,7 +87,7 @@ export const App: React.FC = () => {
   const [apiProvider, setApiProvider] = useState<ApiProviderKind>('gemini');
   const [selectedModel, setSelectedModel] = useState('gemini-4-carbon-medium');
   const [setupCompleted, setSetupCompleted] = useState(false);
-  const [activeSessionId, setActiveSessionId] = useState('session-main');
+  const [activeSessionId, setActiveSessionId] = useState('');
   const [sessionHistory, setSessionHistory] = useState<SessionSummary[]>([]);
   const [historyExpanded, setHistoryExpanded] = useState(true);
   const [liveModelsByKey, setLiveModelsByKey] = useState<
@@ -427,6 +427,7 @@ export const App: React.FC = () => {
     const normUrl = rawUrl.split('#')[0].replace(/\/+$/, '');
     if (normUrl && normUrl !== lastResolvedNormUrlRef.current) {
       lastResolvedNormUrlRef.current = normUrl;
+      setLiveSelectedText('');
       resolvePageSession(rawUrl, target?.title, false).catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1090,6 +1091,7 @@ export const App: React.FC = () => {
     const res = (await chrome.runtime.sendMessage({
       type: 'sp:send-chat',
       payload: {
+        sessionId: activeSessionId || undefined,
         text: finalPrompt,
         selectedText: liveSelectedText || undefined,
         userAttachments: outgoingAttachments,

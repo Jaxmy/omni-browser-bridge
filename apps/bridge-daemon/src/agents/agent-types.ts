@@ -165,7 +165,12 @@ export function composeMultimodalAgentPrompt(params: {
   sections.push(`<USER_INSTRUCTION>\n${params.userText.trim()}\n</USER_INSTRUCTION>`);
 
   const bundle = params.contextBundle;
-  const activeSelection = (params.selectedText ?? bundle?.selectedText ?? '').trim();
+  // Strictly honor explicit params.selectedText (even empty string '') so stale Turn-1 bundle.selectedText NEVER leaks!
+  const activeSelection = (
+    params.selectedText !== undefined
+      ? params.selectedText
+      : bundle?.selectedText ?? ''
+  ).trim();
 
   // 2. User's live mouse-highlighted text on webpage
   if (activeSelection) {
